@@ -68,6 +68,65 @@ body {
   color: #fff;
 }
 
+/* Sim controls (topbar) ---------------------------------------------------- */
+.sim-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sim-label {
+  color: #8b93a6;
+}
+.sim-amount {
+  width: 64px;
+  font: inherit;
+  color: #e3e7f0;
+  background: #181c25;
+  border: 1px solid #3a4250;
+  border-radius: 5px;
+  padding: 5px 6px;
+  text-align: right;
+}
+
+/* Sim results panel -------------------------------------------------------- */
+.panel-sim {
+  position: fixed;
+  left: 12px;
+  bottom: 16px;
+  width: 234px;
+  background: rgba(18, 21, 28, 0.9);
+  border: 1px solid #2c323f;
+  border-left: 3px solid #e6c074;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.sim-progress-row {
+  display: flex;
+  justify-content: space-between;
+  color: #c2c8d6;
+  margin: 4px 0;
+}
+.sim-progress-row.dim,
+.panel-sim .dim {
+  color: #8b93a6;
+}
+.bar {
+  height: 7px;
+  background: #181c25;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #5ea0ff, #7bbf5a);
+  transition: width 0.15s linear;
+}
+.sim-grid {
+  margin-top: 8px;
+  border-top: 1px solid #2c323f;
+  padding-top: 6px;
+}
+
 /* Die widget --------------------------------------------------------------- */
 .die {
   font-size: 26px;

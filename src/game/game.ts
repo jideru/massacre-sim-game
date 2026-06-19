@@ -31,6 +31,34 @@ type Pending =
   | { kind: "hero-damage"; target: Unit }
   | { kind: "defense"; monster: Unit; gangUp: number };
 
+export interface SimResult {
+  outcome: "won" | "lost";
+  rounds: number;
+  heroLife: number;
+  goblinsKilled: number;
+}
+
+interface Batch {
+  active: boolean;
+  total: number;
+  done: number;
+  results: SimResult[];
+}
+
+export interface SimSummary {
+  games: number;
+  wins: number;
+  losses: number;
+  winRate: number; // 0..1
+  avgRounds: number;
+  avgHeroLifeWin: number;
+  avgKilled: number;
+}
+
+const FAST_CHUNK = 60; // fast games resolved per frame
+const WATCH_FROM = 10; // last N games are watched (animated)
+const BATCH_GAP = 0.8; // seconds to linger on each watched game's result
+
 export class Game {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -52,6 +80,13 @@ export class Game {
   private manualDice = false;
   private simPaused = false;
   private showRollLog = true;
+
+  // Batch simulation.
+  private simAmount = 100;
+  private batch: Batch = { active: false, total: 0, done: 0, results: [] };
+  private batchRecorded = false;
+  private batchGapTimer = 0;
+  private silent = false; // suppress UI pushes during fast headless resolution
 
   // Dice + roll log.
   private rolls: RollEntry[] = [];
@@ -94,6 +129,7 @@ export class Game {
       onToggleSimPause: () => this.toggleSimPause(),
       onToggleRollLog: () => this.toggleRollLog(),
       onRollDie: () => this.rollDie(),
+      onRunSim: (amount) => this.startBatch(amount),
     });
 
     this.setup();
@@ -144,6 +180,7 @@ export class Game {
   private setMode(m: Mode): void {
     if (this.mode === m) return;
     this.mode = m;
+    this.batch.active = false;
     if (m === "sim") {
       this.manualDice = false;
       this.pending = null;
@@ -447,6 +484,34 @@ export class Game {
     this.startHeroTurn();
   }
 
+  /** Resolve a whole enemy phase synchronously (auto dice, snap movement). */
+  private resolveEnemyPhaseSync(): void {
+    const savedManual = this.manualDice;
+    this.manualDice = false;
+    this.beginEnemyPhase();
+    let guard = 0;
+    while (this.phase === "enemy" && guard++ < 1000) {
+      if (this.enemyIdx >= this.enemyOrder.length) {
+        this.endEnemyPhase();
+        break;
+      }
+      const g = this.enemyOrder[this.enemyIdx];
+      if (!g.alive) {
+        this.enemyIdx++;
+        continue;
+      }
+      this.moraleTest(g);
+      const path = this.planMove(g);
+      const end = path[path.length - 1];
+      g.placeAt(end.col, end.row);
+      this.resolveEnemyAction(g);
+      this.enemyIdx++;
+      this.checkOutcome();
+      if (!this.hero.alive) break;
+    }
+    this.manualDice = savedManual;
+  }
+
   // ---- Simulation (hero AI) ------------------------------------------------
 
   private simHeroStep(dt: number): void {
@@ -490,6 +555,148 @@ export class Game {
       }
     }
     return best;
+  }
+
+  // ---- Batch simulation ----------------------------------------------------
+
+  private startBatch(amount: number): void {
+    this.simAmount = Math.max(1, Math.min(100000, Math.floor(amount) || 1));
+    this.mode = "sim";
+    this.simPaused = false;
+    this.batch = { active: true, total: this.simAmount, done: 0, results: [] };
+    this.batchRecorded = false;
+    this.batchGapTimer = 0;
+    // If the whole run is watched, set up the first animated game now.
+    if (this.simAmount <= WATCH_FROM) this.setup();
+    this.pushUI();
+  }
+
+  /** Called each frame while a batch is active and not paused. */
+  private driveBatch(dt: number): void {
+    const remaining = this.batch.total - this.batch.done;
+    if (remaining <= 0) {
+      this.finishBatch();
+      return;
+    }
+
+    // Fast (headless) phase: resolve games instantly until only WATCH_FROM remain.
+    if (remaining > WATCH_FROM) {
+      let c = 0;
+      this.silent = true;
+      while (this.batch.total - this.batch.done > WATCH_FROM && c++ < FAST_CHUNK) {
+        this.batch.results.push(this.runGameFast());
+        this.batch.done++;
+      }
+      this.silent = false;
+      if (this.batch.total - this.batch.done <= WATCH_FROM) {
+        this.setupForBatchGame(); // begin the watched portion
+      }
+      this.pushUI();
+      return;
+    }
+
+    // Watched (animated) phase.
+    if (this.phase === "won" || this.phase === "lost") {
+      if (!this.batchRecorded) {
+        this.batch.results.push(this.currentResult());
+        this.batch.done++;
+        this.batchRecorded = true;
+        this.batchGapTimer = 0;
+        this.pushUI();
+      }
+      this.batchGapTimer += dt;
+      if (this.batchGapTimer >= BATCH_GAP) {
+        if (this.batch.done >= this.batch.total) this.finishBatch();
+        else this.setupForBatchGame();
+      }
+      return;
+    }
+
+    if (this.phase === "hero" && !this.hero.isMoving()) this.simHeroStep(dt);
+    if (this.phase === "enemy" && !this.hero.isMoving()) this.stepEnemyPhase(dt);
+  }
+
+  private setupForBatchGame(): void {
+    this.setup();
+    this.batchRecorded = false;
+    this.batchGapTimer = 0;
+  }
+
+  private finishBatch(): void {
+    this.batch.active = false;
+    this.pushUI();
+  }
+
+  /** Play one full game synchronously (no animation) and return its result. */
+  private runGameFast(): SimResult {
+    this.silent = true;
+    this.setup();
+    let guard = 0;
+    while (this.hero.alive && this.goblinsAlive() > 0 && guard++ < 500) {
+      this.runHeroTurnFast();
+      if (!this.hero.alive || this.goblinsAlive() === 0) break;
+      this.hero.regenPower();
+      this.resolveEnemyPhaseSync();
+    }
+    const result = this.currentResult();
+    this.silent = false;
+    return result;
+  }
+
+  /** Resolve the hero's whole turn synchronously via the hero AI. */
+  private runHeroTurnFast(): void {
+    let guard = 0;
+    while (this.phase === "hero" && guard++ < 50) {
+      const adj = this.goblins().find((g) => g.alive && isAdjacent(g.tile, this.hero.tile));
+      if (adj && this.attacksLeft > 0) {
+        this.doHeroAttackAuto(adj);
+        continue;
+      }
+      if (adj && this.attacksLeft <= 0 && this.hero.power >= 1) {
+        this.tryExtraHit();
+        continue;
+      }
+      if (!adj && this.hero.movementLeft > 0) {
+        const target = this.nearestGoblin();
+        if (target) {
+          const path = planAdvance(this.map, this.hero, target, this.units);
+          if (path.length > 1) {
+            this.hero.movementLeft -= path.length - 1;
+            const end = path[path.length - 1];
+            this.hero.placeAt(end.col, end.row);
+            continue;
+          }
+        }
+      }
+      break;
+    }
+  }
+
+  private currentResult(): SimResult {
+    return {
+      outcome: this.hero.alive ? "won" : "lost",
+      rounds: this.round,
+      heroLife: this.hero.life,
+      goblinsKilled: this.goblins().length - this.goblinsAlive(),
+    };
+  }
+
+  private computeSummary(): SimSummary {
+    const r = this.batch.results;
+    const games = r.length;
+    const wins = r.filter((x) => x.outcome === "won").length;
+    const winList = r.filter((x) => x.outcome === "won");
+    const avg = (sel: (x: SimResult) => number, list: SimResult[]) =>
+      list.length ? list.reduce((a, x) => a + sel(x), 0) / list.length : 0;
+    return {
+      games,
+      wins,
+      losses: games - wins,
+      winRate: games ? wins / games : 0,
+      avgRounds: avg((x) => x.rounds, r),
+      avgHeroLifeWin: avg((x) => x.heroLife, winList),
+      avgKilled: avg((x) => x.goblinsKilled, r),
+    };
   }
 
   // ---- Outcome -------------------------------------------------------------
@@ -545,9 +752,9 @@ export class Game {
       this.pushUI();
     }
 
-    const simRunning = this.mode === "sim" && !this.simPaused;
-    if (this.mode === "sim" && simRunning && this.phase === "hero") this.simHeroStep(dt);
-    if (this.phase === "enemy" && !this.hero.isMoving() && (this.mode === "manual" || simRunning)) {
+    if (this.batch.active && !this.simPaused) {
+      this.driveBatch(dt);
+    } else if (this.mode === "manual" && this.phase === "enemy" && !this.hero.isMoving()) {
       this.stepEnemyPhase(dt);
     }
 
@@ -567,6 +774,7 @@ export class Game {
   }
 
   private pushUI(): void {
+    if (this.silent) return;
     this.ui.update({
       mode: this.mode,
       manualDice: this.manualDice,
@@ -585,6 +793,12 @@ export class Game {
       rolls: this.rolls,
       dieValue: this.dieValue,
       dieArmed: this.pending !== null,
+      simAmount: this.simAmount,
+      batchActive: this.batch.active,
+      batchTotal: this.batch.total,
+      batchDone: this.batch.done,
+      batchFast: this.batch.active && this.batch.total - this.batch.done > WATCH_FROM,
+      simSummary: this.batch.results.length ? this.computeSummary() : null,
     });
   }
 
@@ -635,32 +849,18 @@ export class Game {
 
   /** Resolve the entire enemy phase synchronously (auto dice, snap movement). */
   debugResolveEnemyPhase() {
-    const savedManual = this.manualDice;
-    this.manualDice = false; // force auto resolution
     this.hero.regenPower();
-    this.beginEnemyPhase();
-    let guard = 0;
-    while (this.phase === "enemy" && guard++ < 1000) {
-      if (this.enemyIdx >= this.enemyOrder.length) {
-        this.endEnemyPhase();
-        break;
-      }
-      const g = this.enemyOrder[this.enemyIdx];
-      if (!g.alive) {
-        this.enemyIdx++;
-        continue;
-      }
-      this.moraleTest(g);
-      const path = this.planMove(g);
-      const end = path[path.length - 1];
-      g.placeAt(end.col, end.row);
-      this.resolveEnemyAction(g);
-      this.enemyIdx++;
-      this.checkOutcome();
-      if (!this.hero.alive) break;
-    }
-    this.manualDice = savedManual;
+    this.resolveEnemyPhaseSync();
     this.pushUI();
     return this.debugState();
+  }
+
+  /** Run a batch of N games headlessly and return the aggregate summary (tests). */
+  debugRunBatch(n: number): SimSummary {
+    const results: SimResult[] = [];
+    for (let i = 0; i < n; i++) results.push(this.runGameFast());
+    this.batch = { active: false, total: n, done: n, results };
+    this.pushUI();
+    return this.computeSummary();
   }
 }

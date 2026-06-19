@@ -5,6 +5,7 @@
 import type { Unit } from "../game/unit";
 import type { CharacterSheet } from "../game/sheet";
 import type { RollEntry } from "../game/rolllog";
+import type { SimSummary } from "../game/game";
 
 export type Phase = "hero" | "enemy" | "won" | "lost";
 export type Mode = "manual" | "sim";
@@ -27,6 +28,12 @@ export interface UIState {
   rolls: RollEntry[];
   dieValue: number;
   dieArmed: boolean; // a roll is awaited — die glows and is clickable
+  simAmount: number;
+  batchActive: boolean;
+  batchTotal: number;
+  batchDone: number;
+  batchFast: boolean; // currently in the fast (headless) phase
+  simSummary: SimSummary | null;
 }
 
 export interface UICallbacks {
@@ -38,6 +45,7 @@ export interface UICallbacks {
   onToggleSimPause(): void;
   onToggleRollLog(): void;
   onRollDie(): void;
+  onRunSim(amount: number): void;
 }
 
 export class UI {
@@ -59,6 +67,10 @@ export class UI {
   private extraHitBtn!: HTMLButtonElement;
   private endTurnBtn!: HTMLButtonElement;
   private statusEl!: HTMLElement;
+  private simControls!: HTMLElement;
+  private simInput!: HTMLInputElement;
+  private runBtn!: HTMLButtonElement;
+  private simPanel!: HTMLElement;
   private lastDie = 0;
 
   constructor(cb: UICallbacks) {
@@ -72,7 +84,9 @@ export class UI {
     this.bar = el("div", "actionbar");
     this.banner = el("div", "banner hidden");
 
-    this.root.append(this.topbar, this.left, this.logEl, this.rollLogEl, this.bar, this.banner);
+    this.simPanel = el("div", "panel panel-sim");
+
+    this.root.append(this.topbar, this.left, this.logEl, this.rollLogEl, this.simPanel, this.bar, this.banner);
     this.buildTopbar();
     this.buildBar();
     this.banner.addEventListener("click", () => cb.onNewGame());
@@ -92,7 +106,19 @@ export class UI {
     const modeGroup = el("div", "group");
     modeGroup.append(this.gameModeBtn, this.simModeBtn);
 
-    this.topbar.append(title, modeGroup, this.diceBtn, this.pauseBtn, this.rollLogBtn, newGame);
+    // Sim batch controls (shown only in Simulation mode).
+    this.simControls = el("div", "sim-controls");
+    const label = el("span", "sim-label");
+    label.textContent = "Sims";
+    this.simInput = document.createElement("input");
+    this.simInput.type = "number";
+    this.simInput.min = "1";
+    this.simInput.className = "sim-amount";
+    this.runBtn = button("Run", () => this.cb.onRunSim(Number(this.simInput.value) || 1));
+    this.runBtn.classList.add("btn-primary");
+    this.simControls.append(label, this.simInput, this.runBtn);
+
+    this.topbar.append(title, modeGroup, this.simControls, this.diceBtn, this.pauseBtn, this.rollLogBtn, newGame);
   }
 
   private buildBar(): void {
@@ -114,9 +140,17 @@ export class UI {
     this.simModeBtn.classList.toggle("active", s.mode === "sim");
     this.diceBtn.classList.toggle("active", s.manualDice);
     this.diceBtn.style.display = s.mode === "manual" ? "" : "none";
+    this.simControls.style.display = s.mode === "sim" ? "" : "none";
     this.pauseBtn.style.display = s.mode === "sim" ? "" : "none";
     this.pauseBtn.textContent = s.simPaused ? "Resume" : "Pause";
+    this.pauseBtn.disabled = !s.batchActive;
+    this.runBtn.disabled = s.batchActive;
+    if (document.activeElement !== this.simInput) this.simInput.value = String(s.simAmount);
     this.rollLogBtn.classList.toggle("active", s.showRollLog);
+
+    // Simulation results / progress panel.
+    this.simPanel.style.display = s.mode === "sim" ? "" : "none";
+    if (s.mode === "sim") this.renderSimPanel(s);
 
     // Left: hero + inspected.
     this.left.innerHTML = "";
@@ -182,8 +216,8 @@ export class UI {
         `</div>`;
     }
 
-    // Banner.
-    if (s.phase === "won" || s.phase === "lost") {
+    // Banner (game mode only — sim auto-advances).
+    if (s.mode === "manual" && (s.phase === "won" || s.phase === "lost")) {
       this.banner.className = "banner";
       this.banner.innerHTML =
         `<div class="banner-title">${s.phase === "won" ? "VICTORY" : "DEFEAT"}</div>` +
@@ -194,6 +228,38 @@ export class UI {
     } else {
       this.banner.className = "banner hidden";
     }
+  }
+
+  private renderSimPanel(s: UIState): void {
+    let html = `<div class="card-title">Simulation</div>`;
+
+    if (s.batchActive) {
+      const pct = s.batchTotal ? Math.round((s.batchDone / s.batchTotal) * 100) : 0;
+      const phaseTxt = s.batchFast ? "Fast (headless)" : "Watching";
+      html +=
+        `<div class="sim-progress-row"><span>${phaseTxt}</span><span>${s.batchDone}/${s.batchTotal}</span></div>` +
+        `<div class="bar"><div class="bar-fill" style="width:${pct}%"></div></div>`;
+    } else if (s.simSummary) {
+      html += `<div class="sim-progress-row dim"><span>Run complete</span><span>${s.simSummary.games} games</span></div>`;
+    } else {
+      html += `<div class="dim">Set an amount and press Run. Over ${10} runs fast, then the last 10 are watched.</div>`;
+    }
+
+    const sum = s.simSummary;
+    if (sum) {
+      const rows: [string, string][] = [
+        ["Wins", `${sum.wins} (${Math.round(sum.winRate * 100)}%)`],
+        ["Losses", `${sum.losses}`],
+        ["Avg rounds", sum.avgRounds.toFixed(1)],
+        ["Avg Life (win)", sum.avgHeroLifeWin.toFixed(1)],
+        ["Avg kills", sum.avgKilled.toFixed(1)],
+      ];
+      html +=
+        `<div class="card-grid sim-grid">` +
+        rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("") +
+        `</div>`;
+    }
+    this.simPanel.innerHTML = html;
   }
 
   private rollRow(r: RollEntry): string {
