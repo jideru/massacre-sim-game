@@ -30,7 +30,15 @@ turn-based battle. Combines what was originally planned as Sprints 2–5.
 - **Win/Lose** — clear all goblins, or fall to the horde.
 - **UI** — stat cards, action bar, combat log, victory/defeat banner.
 
-## Sprint 6 — Custom tileset & art *(next)*
+## Tooling — Simulation, roll log, manual dice  ✅
+- **Simulation mode** — a hero AI plays automatically against the goblins.
+- **Batch simulation** — run N games for balance testing; aggregate stats
+  (win rate, avg rounds, hero Life on win, goblins killed). For N > 10 the
+  first N−10 run headless/fast, the last 10 are watched.
+- **Roll Log window** — records every d6 (attack/damage/defence/morale/regain).
+- **Manual dice** — click the die to make your own rolls in game mode.
+
+## Sprint 6 — Custom tileset & art *(deferred — on hold for now)*
 - Replace placeholder diamonds/pawns with a custom tileset + unit art.
 - Visual polish, animations.
 
