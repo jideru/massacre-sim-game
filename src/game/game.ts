@@ -1,28 +1,35 @@
 // The game: setup, the round/turn loop, player input, the automated enemy
-// phase, and win/lose — all driven by the Massacre v0.4 rules.
+// phase, simulation mode (hero AI), manual dice, the roll log, and win/lose.
 
 import { screenToTile } from "../engine/iso";
 import type { GridPoint } from "../engine/iso";
 import { makeArenaMap, ARENA_HERO_START, ARENA_GOBLIN_SPAWNS } from "./tilemap";
 import type { TileMap } from "./tilemap";
-import { Unit, isAdjacent } from "./unit";
+import { Unit, isAdjacent, tileDistance } from "./unit";
 import { loadSheet } from "./sheet";
 import { computeReachable, pathToTile, tileKey } from "./reachable";
 import type { Reachable } from "./reachable";
-import { heroAttack, monsterAttack, resolveCleave, gangUpBonus } from "./combat";
-import { occupancy, countAdjacentKind, nearestHero, planAdvance, planFlee } from "./ai";
+import { heroHit, heroDamage, heroDefend, resolveCleave, gangUpBonus } from "./combat";
+import { occupancy, countAdjacentKind, planAdvance, planFlee } from "./ai";
 import { d6, setSeed } from "./rng";
 import { Renderer, clearFrame } from "./renderer";
 import type { Camera } from "./renderer";
 import { UI } from "../ui/ui";
-import type { Phase } from "../ui/ui";
+import type { Phase, Mode } from "../ui/ui";
+import type { RollEntry } from "./rolllog";
 
 import barbarianData from "../data/barbarian.json";
 import goblinData from "../data/goblin.json";
 
-const ENEMY_STEP_GAP = 0.28; // seconds between goblin actions, for readability
+const ENEMY_STEP_GAP = 0.28; // seconds between goblin actions
+const SIM_STEP_GAP = 0.32; // seconds between hero AI actions
 
 type EnemySub = "start" | "resolve";
+
+type Pending =
+  | { kind: "hero-attack"; target: Unit }
+  | { kind: "hero-damage"; target: Unit }
+  | { kind: "defense"; monster: Unit; gangUp: number };
 
 export class Game {
   private canvas: HTMLCanvasElement;
@@ -40,6 +47,17 @@ export class Game {
   private anyGoblinDied = false;
   private log: string[] = [];
 
+  // Modes / options.
+  private mode: Mode = "manual";
+  private manualDice = false;
+  private simPaused = false;
+  private showRollLog = true;
+
+  // Dice + roll log.
+  private rolls: RollEntry[] = [];
+  private dieValue = 0;
+  private pending: Pending | null = null;
+
   // Hero-turn helpers.
   private heroReach: Reachable | null = null;
   private reachKeys: Set<number> = new Set();
@@ -53,6 +71,7 @@ export class Game {
   private enemyIdx = 0;
   private enemySub: EnemySub = "start";
   private enemyTimer = 0;
+  private simTimer = 0;
 
   private cam: Camera = { x: 0, y: 0 };
   private viewW = 0;
@@ -70,6 +89,11 @@ export class Game {
       onExtraHit: () => this.tryExtraHit(),
       onEndTurn: () => this.endHeroTurn(),
       onNewGame: () => this.setup(),
+      onSetMode: (m) => this.setMode(m),
+      onToggleManualDice: () => this.toggleManualDice(),
+      onToggleSimPause: () => this.toggleSimPause(),
+      onToggleRollLog: () => this.toggleRollLog(),
+      onRollDie: () => this.rollDie(),
     });
 
     this.setup();
@@ -95,6 +119,10 @@ export class Game {
 
     this.round = 1;
     this.anyGoblinDied = false;
+    this.pending = null;
+    this.rolls = [];
+    this.dieValue = 0;
+    this.simPaused = false;
     this.log = [`Round 1 — ${this.goblinsAlive()} goblins close in.`];
     this.startHeroTurn();
   }
@@ -111,6 +139,57 @@ export class Game {
     return this.goblins().filter((g) => g.alive).length;
   }
 
+  // ---- Modes / options -----------------------------------------------------
+
+  private setMode(m: Mode): void {
+    if (this.mode === m) return;
+    this.mode = m;
+    if (m === "sim") {
+      this.manualDice = false;
+      this.pending = null;
+    }
+    this.simTimer = 0;
+    this.pushUI();
+  }
+  private toggleManualDice(): void {
+    if (this.mode !== "manual") return;
+    this.manualDice = !this.manualDice;
+    this.pushUI();
+  }
+  private toggleSimPause(): void {
+    this.simPaused = !this.simPaused;
+    this.pushUI();
+  }
+  private toggleRollLog(): void {
+    this.showRollLog = !this.showRollLog;
+    this.pushUI();
+  }
+
+  // ---- Roll log ------------------------------------------------------------
+
+  private recordRoll(
+    actor: string,
+    label: string,
+    die: number,
+    mod: number,
+    total: number,
+    vs: number | null,
+    outcome: string,
+  ): void {
+    this.dieValue = die;
+    this.rolls.push({
+      round: this.round,
+      actor,
+      label,
+      die,
+      mod,
+      total,
+      vs,
+      outcome,
+      nat: die === 6 ? 6 : die === 1 ? 1 : undefined,
+    });
+  }
+
   // ---- Hero turn -----------------------------------------------------------
 
   private startHeroTurn(): void {
@@ -125,9 +204,7 @@ export class Game {
     const blocked = occupancy(this.units, this.hero);
     this.heroReach = computeReachable(this.map, this.hero.tile, this.hero.movementLeft, blocked);
     this.reachKeys = new Set();
-    for (const [key, dist] of this.heroReach.dist) {
-      if (dist > 0) this.reachKeys.add(key);
-    }
+    for (const [key, dist] of this.heroReach.dist) if (dist > 0) this.reachKeys.add(key);
     this.attackKeys = new Set();
     if (this.attacksLeft > 0) {
       for (const g of this.goblins()) {
@@ -137,18 +214,16 @@ export class Game {
   }
 
   private goblinAt(col: number, row: number): Unit | null {
-    for (const g of this.goblins()) {
-      if (g.alive && g.col === col && g.row === row) return g;
-    }
+    for (const g of this.goblins()) if (g.alive && g.col === col && g.row === row) return g;
     return null;
   }
 
   private onClick(e: MouseEvent): void {
-    if (this.phase !== "hero" || this.busy()) return;
+    if (this.mode !== "manual" || this.phase !== "hero" || this.busy() || this.pending) return;
     const tile = this.tileAt(e);
     const target = this.goblinAt(tile.col, tile.row);
     if (target && this.attackKeys.has(tileKey(tile.col, tile.row))) {
-      this.doHeroAttack(target);
+      this.beginHeroAttack(target);
       return;
     }
     const key = tileKey(tile.col, tile.row);
@@ -158,31 +233,59 @@ export class Game {
       if (path && dist !== undefined) {
         this.hero.movementLeft -= dist;
         this.hero.setPath(path.slice(1));
-        // Recompute reachability after the move animation lands (see loop()).
       }
     }
   }
 
-  private doHeroAttack(target: Unit): void {
-    const r = heroAttack(this.hero, target);
-    this.attacksLeft--;
-    if (!r.hit) {
-      this.log.push(`You attack ${r.target}: roll ${r.roll}+${this.hero.sheet.attackScore}=${r.total} vs Def ${r.needed} — miss.`);
+  /** Begin an attack: roll now (auto) or wait for the player to click the die. */
+  private beginHeroAttack(target: Unit): void {
+    if (this.manualDice && this.mode === "manual") {
+      this.pending = { kind: "hero-attack", target };
+      this.pushUI();
     } else {
-      this.log.push(
-        `You hit ${r.target} for ${r.damage} (1d6 ${r.damageRoll}+${this.hero.sheet.damageAdded})${r.killed ? " — slain!" : ` — ${r.lifeAfter} Life left`}.`,
-      );
-      if (r.killed) {
-        this.anyGoblinDied = true;
-        if (r.cleaveLeftover > 0) this.tryCleave(target, r.cleaveLeftover);
-      }
+      this.doHeroAttackAuto(target);
     }
+  }
+
+  private doHeroAttackAuto(target: Unit): void {
+    this.applyHeroAttackRoll(target, d6());
+    if (this.pending && this.pending.kind === "hero-damage") {
+      this.applyHeroDamageRoll(this.pending.target, d6());
+    }
+  }
+
+  /** Resolve the to-hit step with a given die. May leave a pending damage roll. */
+  private applyHeroAttackRoll(target: Unit, die: number): void {
+    const hit = heroHit(this.hero, target, die);
+    this.recordRoll("Hero", `Attack vs ${target.name}`, die, this.hero.sheet.attackScore, hit.total, hit.needed, hit.hit ? "hit" : "miss");
+    if (!hit.hit) {
+      this.log.push(`You attack ${target.name}: ${die}+${this.hero.sheet.attackScore}=${hit.total} vs Def ${hit.needed} — miss.`);
+      this.attacksLeft--;
+      this.pending = null;
+      this.recomputeHeroAux();
+      this.checkOutcome();
+    } else {
+      this.pending = { kind: "hero-damage", target };
+    }
+    this.pushUI();
+  }
+
+  /** Resolve the damage step with a given die. */
+  private applyHeroDamageRoll(target: Unit, die: number): void {
+    const dmg = heroDamage(this.hero, target, die);
+    this.recordRoll("Hero", "Damage", die, this.hero.sheet.damageAdded, dmg.damage, null, dmg.killed ? "slain" : `−${dmg.damage} Life`);
+    this.log.push(`You hit ${target.name} for ${dmg.damage} (1d6 ${die}+${this.hero.sheet.damageAdded})${dmg.killed ? " — slain!" : ` — ${dmg.lifeAfter} Life left`}.`);
+    if (dmg.killed) {
+      this.anyGoblinDied = true;
+      if (dmg.leftover > 0) this.tryCleave(target, dmg.leftover);
+    }
+    this.attacksLeft--;
+    this.pending = null;
     this.recomputeHeroAux();
     this.checkOutcome();
     this.pushUI();
   }
 
-  /** Cleave: spill leftover damage into one other enemy adjacent to the hero. */
   private tryCleave(justKilled: Unit, leftover: number): void {
     for (const g of this.goblins()) {
       if (g.alive && g !== justKilled && isAdjacent(g.tile, this.hero.tile)) {
@@ -194,7 +297,7 @@ export class Game {
   }
 
   private tryExtraHit(): void {
-    if (this.phase !== "hero" || this.busy()) return;
+    if (this.phase !== "hero" || this.busy() || this.pending) return;
     if (this.hero.power < 1) return;
     this.hero.power -= 1;
     this.attacksLeft += 1;
@@ -204,17 +307,27 @@ export class Game {
   }
 
   private endHeroTurn(): void {
-    if (this.phase !== "hero" || this.busy()) return;
+    if (this.phase !== "hero" || this.busy() || this.pending) return;
     this.hero.regenPower();
     this.beginEnemyPhase();
+  }
+
+  // ---- The die -------------------------------------------------------------
+
+  /** Player clicked the die. Only meaningful while a roll is pending (manual dice). */
+  private rollDie(): void {
+    if (!this.pending) return;
+    const v = d6();
+    const p = this.pending;
+    if (p.kind === "hero-attack") this.applyHeroAttackRoll(p.target, v);
+    else if (p.kind === "hero-damage") this.applyHeroDamageRoll(p.target, v);
+    else this.applyDefenseRoll(p.monster, p.gangUp, v);
   }
 
   // ---- Enemy phase ---------------------------------------------------------
 
   private beginEnemyPhase(): void {
     this.phase = "enemy";
-
-    // Surround check at the start of the enemy turn.
     const adj = countAdjacentKind(this.hero.tile, this.units, "goblin");
     if (this.hero.sheet.surroundedAt && adj >= this.hero.sheet.surroundedAt) {
       this.hero.life = 0;
@@ -223,7 +336,6 @@ export class Game {
       this.pushUI();
       return;
     }
-
     for (const g of this.goblins()) if (g.alive) g.refreshMovement();
     this.enemyOrder = this.goblins().filter((g) => g.alive);
     this.enemyIdx = 0;
@@ -232,8 +344,8 @@ export class Game {
     this.pushUI();
   }
 
-  /** Advance the enemy phase one frame (handles timing + animation gating). */
   private stepEnemyPhase(dt: number): void {
+    if (this.pending) return; // awaiting a manual defence roll
     if (this.enemyIdx >= this.enemyOrder.length) {
       this.endEnemyPhase();
       return;
@@ -244,7 +356,7 @@ export class Game {
       this.enemySub = "start";
       return;
     }
-    if (g.isMoving()) return; // wait for movement animation
+    if (g.isMoving()) return;
 
     this.enemyTimer += dt;
     if (this.enemyTimer < ENEMY_STEP_GAP) return;
@@ -253,14 +365,16 @@ export class Game {
     if (this.enemySub === "start") {
       this.moraleTest(g);
       const path = this.planMove(g);
-      g.setPath(path.slice(1)); // animate; logical tile updates on arrival
+      g.setPath(path.slice(1));
       this.enemySub = "resolve";
     } else {
-      this.resolveEnemyAction(g);
-      this.enemyIdx++;
-      this.enemySub = "start";
-      this.checkOutcome();
-      this.pushUI();
+      const awaiting = this.resolveEnemyAction(g);
+      if (!awaiting) {
+        this.enemyIdx++;
+        this.enemySub = "start";
+        this.checkOutcome();
+        this.pushUI();
+      }
     }
   }
 
@@ -268,6 +382,7 @@ export class Game {
     if (!this.anyGoblinDied || !g.sheet.morale) return;
     const roll = d6();
     const held = roll >= g.sheet.morale;
+    this.recordRoll(g.name, "Morale", roll, 0, roll, g.sheet.morale, held ? "holds" : "flees");
     if (!held && g.status === "normal") {
       g.status = "fleeing";
       this.log.push(`${g.name} panics (morale ${roll} < ${g.sheet.morale}) and flees!`);
@@ -275,33 +390,54 @@ export class Game {
   }
 
   private planMove(g: Unit): GridPoint[] {
-    const hero = nearestHero(g.tile, [this.hero]);
-    if (!hero) return [g.tile];
     return g.status === "fleeing"
-      ? planFlee(this.map, g, hero, this.units)
-      : planAdvance(this.map, g, hero, this.units);
+      ? planFlee(this.map, g, this.hero, this.units)
+      : planAdvance(this.map, g, this.hero, this.units);
   }
 
-  private resolveEnemyAction(g: Unit): void {
+  /** Returns true if the action is awaiting a manual defence roll. */
+  private resolveEnemyAction(g: Unit): boolean {
     if (g.status === "fleeing") {
       const roll = d6();
-      if (g.sheet.regainWits && roll >= g.sheet.regainWits) {
+      const recovered = g.sheet.regainWits ? roll >= g.sheet.regainWits : false;
+      this.recordRoll(g.name, "Regain Wits", roll, 0, roll, g.sheet.regainWits ?? null, recovered ? "recovers" : "stays");
+      if (recovered) {
         g.status = "normal";
         this.log.push(`${g.name} regains its nerve (${roll} ≥ ${g.sheet.regainWits}).`);
       }
-      return;
+      return false;
     }
-    if (!isAdjacent(g.tile, this.hero.tile)) return;
+    if (!isAdjacent(g.tile, this.hero.tile)) return false;
 
-    const adj = countAdjacentKind(this.hero.tile, this.units, g.kind);
-    const bonus = gangUpBonus(adj, g.sheet.gangUp);
-    const r = monsterAttack(g, this.hero, bonus);
-    const gangTxt = bonus > 0 ? ` (+${bonus} gang-up)` : "";
-    if (r.safe) {
-      this.log.push(`${g.name} attacks${gangTxt}: you defend ${r.roll}+${this.hero.sheet.defenseScore}=${r.defenseTotal} vs ${r.needed} — safe.`);
-    } else {
-      this.log.push(`${g.name} hits you for ${r.damage}${gangTxt}${r.killed ? " — you are slain!" : ` — ${r.lifeAfter} Life left`}.`);
+    const bonus = gangUpBonus(countAdjacentKind(this.hero.tile, this.units, g.kind), g.sheet.gangUp);
+    if (this.manualDice && this.mode === "manual") {
+      this.pending = { kind: "defense", monster: g, gangUp: bonus };
+      this.pushUI();
+      return true;
     }
+    this.applyDefenseRoll(g, bonus, d6());
+    return false;
+  }
+
+  /** Resolve the hero's defence against a monster with a given die. */
+  private applyDefenseRoll(monster: Unit, bonus: number, die: number): void {
+    const r = heroDefend(monster, this.hero, die, bonus);
+    const gangTxt = bonus > 0 ? ` (+${bonus} gang-up)` : "";
+    this.recordRoll("Hero", `Defense vs ${monster.name}`, die, this.hero.sheet.defenseScore, r.total, r.needed, r.safe ? "safe" : `−${r.damage} Life`);
+    if (r.safe) {
+      this.log.push(`${monster.name} attacks${gangTxt}: you defend ${die}+${this.hero.sheet.defenseScore}=${r.total} vs ${r.needed} — safe.`);
+    } else {
+      this.log.push(`${monster.name} hits you for ${r.damage}${gangTxt}${r.killed ? " — you are slain!" : ` — ${r.lifeAfter} Life left`}.`);
+    }
+    // If this was a pending manual defence, advance the enemy phase.
+    if (this.pending && this.pending.kind === "defense") {
+      this.pending = null;
+      this.enemyIdx++;
+      this.enemySub = "start";
+      this.enemyTimer = 0;
+    }
+    this.checkOutcome();
+    this.pushUI();
   }
 
   private endEnemyPhase(): void {
@@ -311,14 +447,56 @@ export class Game {
     this.startHeroTurn();
   }
 
+  // ---- Simulation (hero AI) ------------------------------------------------
+
+  private simHeroStep(dt: number): void {
+    if (this.busy() || this.pending) return;
+    this.simTimer += dt;
+    if (this.simTimer < SIM_STEP_GAP) return;
+    this.simTimer = 0;
+
+    const adj = this.goblins().find((g) => g.alive && isAdjacent(g.tile, this.hero.tile));
+    if (adj && this.attacksLeft > 0) {
+      this.doHeroAttackAuto(adj);
+      return;
+    }
+    if (adj && this.attacksLeft <= 0 && this.hero.power >= 1) {
+      this.tryExtraHit();
+      return;
+    }
+    if (!adj && this.hero.movementLeft > 0) {
+      const target = this.nearestGoblin();
+      if (target) {
+        const path = planAdvance(this.map, this.hero, target, this.units);
+        if (path.length > 1) {
+          this.hero.movementLeft -= path.length - 1;
+          this.hero.setPath(path.slice(1));
+          return;
+        }
+      }
+    }
+    this.endHeroTurn();
+  }
+
+  private nearestGoblin(): Unit | null {
+    let best: Unit | null = null;
+    let bd = Infinity;
+    for (const g of this.goblins()) {
+      if (!g.alive) continue;
+      const d = tileDistance(g.tile, this.hero.tile);
+      if (d < bd) {
+        bd = d;
+        best = g;
+      }
+    }
+    return best;
+  }
+
   // ---- Outcome -------------------------------------------------------------
 
   private checkOutcome(): void {
-    if (!this.hero.alive) {
-      this.phase = "lost";
-    } else if (this.goblinsAlive() === 0) {
-      this.phase = "won";
-    }
+    if (!this.hero.alive) this.phase = "lost";
+    else if (this.goblinsAlive() === 0) this.phase = "won";
   }
 
   private busy(): boolean {
@@ -336,9 +514,8 @@ export class Game {
 
   private onMouseMove(e: MouseEvent): void {
     this.hover = this.tileAt(e);
-    const u = this.goblinAt(this.hover.col, this.hover.row);
-    this.inspected = u ?? null;
-    if (this.phase === "hero" && this.heroReach && this.reachKeys.has(tileKey(this.hover.col, this.hover.row))) {
+    this.inspected = this.goblinAt(this.hover.col, this.hover.row);
+    if (this.mode === "manual" && this.phase === "hero" && this.heroReach && this.reachKeys.has(tileKey(this.hover.col, this.hover.row))) {
       this.previewPath = pathToTile(this.heroReach, this.hover.col, this.hover.row);
     } else {
       this.previewPath = null;
@@ -364,12 +541,15 @@ export class Game {
     const wasMoving = this.hero.isMoving();
     for (const u of this.units) u.update(dt);
     if (wasMoving && !this.hero.isMoving()) {
-      // Hero finished a move: refresh reachable/attackable for the new tile.
       this.recomputeHeroAux();
       this.pushUI();
     }
 
-    if (this.phase === "enemy" && !this.hero.isMoving()) this.stepEnemyPhase(dt);
+    const simRunning = this.mode === "sim" && !this.simPaused;
+    if (this.mode === "sim" && simRunning && this.phase === "hero") this.simHeroStep(dt);
+    if (this.phase === "enemy" && !this.hero.isMoving() && (this.mode === "manual" || simRunning)) {
+      this.stepEnemyPhase(dt);
+    }
 
     clearFrame(this.ctx, this.viewW, this.viewH);
     this.renderer.render({
@@ -377,10 +557,10 @@ export class Game {
       units: this.units,
       hero: this.hero,
       cam: this.cam,
-      reachable: this.phase === "hero" ? this.reachKeys : null,
-      hover: this.phase === "hero" ? this.hover : null,
-      previewPath: this.phase === "hero" ? this.previewPath : null,
-      attackable: this.phase === "hero" ? this.attackKeys : null,
+      reachable: this.mode === "manual" && this.phase === "hero" ? this.reachKeys : null,
+      hover: this.mode === "manual" && this.phase === "hero" ? this.hover : null,
+      previewPath: this.mode === "manual" && this.phase === "hero" ? this.previewPath : null,
+      attackable: this.mode === "manual" && this.phase === "hero" ? this.attackKeys : null,
     });
 
     requestAnimationFrame((next) => this.loop(next));
@@ -388,6 +568,10 @@ export class Game {
 
   private pushUI(): void {
     this.ui.update({
+      mode: this.mode,
+      manualDice: this.manualDice,
+      simPaused: this.simPaused,
+      showRollLog: this.showRollLog,
       round: this.round,
       phase: this.phase,
       hero: this.hero,
@@ -398,6 +582,9 @@ export class Game {
       busy: this.busy(),
       inspected: this.inspected,
       log: this.log,
+      rolls: this.rolls,
+      dieValue: this.dieValue,
+      dieArmed: this.pending !== null,
     });
   }
 
@@ -405,6 +592,7 @@ export class Game {
 
   debugState() {
     return {
+      mode: this.mode,
       round: this.round,
       phase: this.phase,
       heroLife: this.hero.life,
@@ -412,7 +600,7 @@ export class Game {
       movementLeft: this.hero.movementLeft,
       attacksLeft: this.attacksLeft,
       goblinsAlive: this.goblinsAlive(),
-      heroTile: this.hero.tile,
+      rolls: this.rolls.length,
       lastLog: this.log.slice(-6),
     };
   }
@@ -421,7 +609,6 @@ export class Game {
     setSeed(n);
   }
 
-  /** Snap-move the hero to a reachable tile (no animation), for tests. */
   debugMoveHero(col: number, row: number): boolean {
     if (this.phase !== "hero") return false;
     const blocked = occupancy(this.units, this.hero);
@@ -435,11 +622,10 @@ export class Game {
     return true;
   }
 
-  /** Attack the goblin at a tile if adjacent. */
   debugHeroAttackAt(col: number, row: number): boolean {
     const g = this.goblinAt(col, row);
     if (!g || !isAdjacent(g.tile, this.hero.tile) || this.attacksLeft <= 0) return false;
-    this.doHeroAttack(g);
+    this.doHeroAttackAuto(g);
     return true;
   }
 
@@ -447,8 +633,10 @@ export class Game {
     this.tryExtraHit();
   }
 
-  /** Resolve the entire enemy phase synchronously (snap movement), for tests. */
-  debugResolveEnemyPhase(): ReturnType<Game["debugState"]> {
+  /** Resolve the entire enemy phase synchronously (auto dice, snap movement). */
+  debugResolveEnemyPhase() {
+    const savedManual = this.manualDice;
+    this.manualDice = false; // force auto resolution
     this.hero.regenPower();
     this.beginEnemyPhase();
     let guard = 0;
@@ -471,7 +659,7 @@ export class Game {
       this.checkOutcome();
       if (!this.hero.alive) break;
     }
-    // endEnemyPhase() is invoked inside the loop when all goblins have acted.
+    this.manualDice = savedManual;
     this.pushUI();
     return this.debugState();
   }

@@ -1,46 +1,67 @@
-// Combat resolution — implements the Massacre v0.4 rules directly.
+// Combat resolution — Massacre v0.4. Every roll is an explicit d6 value passed
+// in by the caller, so it can come from the RNG (auto / simulation) or from the
+// player clicking the die (manual dice). The caller logs each roll.
 //
-//  - Hero attacks a monster: roll 1d6 + Attack Score. If >= the target's Defense
-//    Score, it hits. Natural 1 always misses; natural 6 always hits. Damage is
-//    1d6 + Damage Added, subtracted from Life.
-//  - Monster attacks a hero: the monster hits automatically (never rolls). The
-//    hero rolls a defence: 1d6 + Defense Score. If >= the monster's Attack Score
-//    (plus gang-up), the blow is avoided; otherwise the hero takes the monster's
-//    flat Damage (plus gang-up). Natural 1 always fails; natural 6 always succeeds.
-//  - Gang-Up: for a monster with gang-up rating G, every full group of G adjacent
-//    monsters of the same type grants each of them +1 Attack and +1 damage vs the
-//    target. Bonus = floor(adjacentSameType / G).
-//  - Cleave: handled by the caller — when a hero attack kills, leftover damage is
-//    passed to one other adjacent enemy (resolveCleave).
+//  - Hero attacks a monster: 1d6 + Attack Score >= target Defense to hit (nat 1
+//    always misses, nat 6 always hits). Damage = 1d6 + Damage Added.
+//  - Monster attacks a hero: it hits automatically; the hero rolls a defence,
+//    1d6 + Defense Score >= monster Attack (+ gang-up) to avoid, else takes the
+//    monster's flat Damage (+ gang-up). Nat 1 fails, nat 6 succeeds.
+//  - Gang-Up rating G: bonus = floor(adjacentSameType / G), to Attack and damage.
+//  - Cleave: a killing blow spills leftover damage into one adjacent enemy.
 
-import { d6 } from "./rng";
 import type { Unit } from "./unit";
 
-export interface HeroAttackResult {
-  attacker: string;
-  target: string;
-  roll: number;
-  natural1: boolean;
-  natural6: boolean;
+/** Gang-up bonus for `count` adjacent same-type monsters at rating `rating`. */
+export function gangUpBonus(count: number, rating: number | undefined): number {
+  if (!rating || rating <= 0) return 0;
+  return Math.floor(count / rating);
+}
+
+export interface HitResult {
+  die: number;
+  nat1: boolean;
+  nat6: boolean;
   total: number;
-  needed: number; // target defense
+  needed: number;
   hit: boolean;
-  damageRoll: number;
+}
+
+/** Resolve whether a hero attack lands, given the attack die. */
+export function heroHit(attacker: Unit, target: Unit, die: number): HitResult {
+  const nat1 = die === 1;
+  const nat6 = die === 6;
+  const total = die + attacker.sheet.attackScore;
+  const needed = target.sheet.defenseScore;
+  const hit = nat6 || (!nat1 && total >= needed);
+  return { die, nat1, nat6, total, needed, hit };
+}
+
+export interface DamageResult {
+  die: number;
   damage: number;
   lifeBefore: number;
   lifeAfter: number;
   killed: boolean;
-  cleaveLeftover: number; // damage beyond what was needed to kill
+  leftover: number;
 }
 
-export interface MonsterAttackResult {
-  attacker: string;
-  target: string;
-  roll: number;
-  natural1: boolean;
-  natural6: boolean;
-  defenseTotal: number;
-  needed: number; // monster attack score + gang-up
+/** Apply hero damage to a target, given the damage die. Mutates target.life. */
+export function heroDamage(attacker: Unit, target: Unit, die: number): DamageResult {
+  const damage = die + attacker.sheet.damageAdded;
+  const lifeBefore = target.life;
+  target.life = Math.max(0, lifeBefore - damage);
+  const killed = target.life <= 0;
+  const leftover = killed ? Math.max(0, damage - lifeBefore) : 0;
+  return { die, damage, lifeBefore, lifeAfter: target.life, killed, leftover };
+}
+
+export interface DefendResult {
+  die: number;
+  nat1: boolean;
+  nat6: boolean;
+  total: number;
+  needed: number;
   gangUp: number;
   safe: boolean;
   damage: number;
@@ -49,57 +70,36 @@ export interface MonsterAttackResult {
   killed: boolean;
 }
 
-/** Gang-up bonus for `count` adjacent same-type monsters at rating `rating`. */
-export function gangUpBonus(count: number, rating: number | undefined): number {
-  if (!rating || rating <= 0) return 0;
-  return Math.floor(count / rating);
-}
+/** Resolve a hero's defence against a monster, given the defence die. Mutates hero.life. */
+export function heroDefend(monster: Unit, hero: Unit, die: number, gangUp: number): DefendResult {
+  const nat1 = die === 1;
+  const nat6 = die === 6;
+  const total = die + hero.sheet.defenseScore;
+  const needed = monster.sheet.attackScore + gangUp;
+  const safe = nat6 || (!nat1 && total >= needed);
 
-/** Hero (player roller) attacks a monster. Mutates target.life. */
-export function heroAttack(attacker: Unit, target: Unit): HeroAttackResult {
-  const roll = d6();
-  const natural1 = roll === 1;
-  const natural6 = roll === 6;
-  const total = roll + attacker.sheet.attackScore;
-  const needed = target.sheet.defenseScore;
-  const hit = natural6 || (!natural1 && total >= needed);
-
-  const lifeBefore = target.life;
-  let damageRoll = 0;
+  const lifeBefore = hero.life;
   let damage = 0;
-  let killed = false;
-  let cleaveLeftover = 0;
-
-  if (hit) {
-    damageRoll = d6();
-    damage = damageRoll + attacker.sheet.damageAdded;
-    target.life = Math.max(0, lifeBefore - damage);
-    killed = target.life <= 0;
-    if (killed) cleaveLeftover = Math.max(0, damage - lifeBefore);
+  if (!safe) {
+    damage = monster.sheet.damageAdded + gangUp;
+    hero.life = Math.max(0, lifeBefore - damage);
   }
-
   return {
-    attacker: attacker.name,
-    target: target.name,
-    roll,
-    natural1,
-    natural6,
+    die,
+    nat1,
+    nat6,
     total,
     needed,
-    hit,
-    damageRoll,
+    gangUp,
+    safe,
     damage,
     lifeBefore,
-    lifeAfter: target.life,
-    killed,
-    cleaveLeftover,
+    lifeAfter: hero.life,
+    killed: hero.life <= 0,
   };
 }
 
-/**
- * Cleave: a killing blow spills `leftover` damage into one other adjacent enemy.
- * Direct, no roll, no chaining. Mutates victim.life. Returns the resolution or null.
- */
+/** Cleave: spill `leftover` damage into one other adjacent enemy. Mutates victim.life. */
 export function resolveCleave(
   victim: Unit,
   leftover: number,
@@ -112,38 +112,5 @@ export function resolveCleave(
     lifeBefore,
     lifeAfter: victim.life,
     killed: victim.life <= 0,
-  };
-}
-
-/** A monster attacks a hero. The hero rolls the defence. Mutates hero.life. */
-export function monsterAttack(monster: Unit, hero: Unit, gangUp: number): MonsterAttackResult {
-  const roll = d6();
-  const natural1 = roll === 1;
-  const natural6 = roll === 6;
-  const defenseTotal = roll + hero.sheet.defenseScore;
-  const needed = monster.sheet.attackScore + gangUp;
-  const safe = natural6 || (!natural1 && defenseTotal >= needed);
-
-  const lifeBefore = hero.life;
-  let damage = 0;
-  if (!safe) {
-    damage = monster.sheet.damageAdded + gangUp;
-    hero.life = Math.max(0, lifeBefore - damage);
-  }
-
-  return {
-    attacker: monster.name,
-    target: hero.name,
-    roll,
-    natural1,
-    natural6,
-    defenseTotal,
-    needed,
-    gangUp,
-    safe,
-    damage,
-    lifeBefore,
-    lifeAfter: hero.life,
-    killed: hero.life <= 0,
   };
 }

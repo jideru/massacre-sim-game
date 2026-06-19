@@ -33,6 +33,136 @@ body {
   pointer-events: auto;
 }
 
+/* Top control bar ---------------------------------------------------------- */
+.topbar {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(18, 21, 28, 0.9);
+  border: 1px solid #2c323f;
+  border-radius: 8px;
+  padding: 6px 10px;
+  pointer-events: auto;
+  z-index: 5;
+}
+.topbar .brand {
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #e6c074;
+  margin-right: 4px;
+}
+.topbar .group {
+  display: flex;
+  gap: 2px;
+  background: #181c25;
+  border-radius: 6px;
+  padding: 2px;
+}
+.btn.active {
+  background: #3a5a8c;
+  border-color: #4d72ad;
+  color: #fff;
+}
+
+/* Die widget --------------------------------------------------------------- */
+.die {
+  font-size: 26px;
+  line-height: 1;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f3efe6;
+  color: #1a1a1a;
+  border: 2px solid #b9b2a3;
+  border-radius: 8px;
+  cursor: pointer;
+  padding: 0;
+}
+.die:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.die.armed {
+  border-color: #e6c074;
+  box-shadow: 0 0 0 2px rgba(230, 192, 116, 0.5), 0 0 14px rgba(230, 192, 116, 0.6);
+  animation: diePulse 1s ease-in-out infinite;
+}
+@keyframes diePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.07); }
+}
+.die.pop {
+  animation: diePop 0.28s ease;
+}
+@keyframes diePop {
+  0% { transform: scale(1.35) rotate(-12deg); }
+  100% { transform: scale(1) rotate(0); }
+}
+
+/* Roll log window ---------------------------------------------------------- */
+.panel-rolllog {
+  position: fixed;
+  right: 12px;
+  top: 168px;
+  width: 340px;
+  font-size: 12px;
+  max-height: 52vh;
+  overflow: hidden;
+  background: rgba(18, 21, 28, 0.92);
+  border: 1px solid #2c323f;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.panel-rolllog .dim {
+  color: #717a8d;
+  font-weight: 400;
+}
+.rolls {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+.roll {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.roll .r-die {
+  font-size: 18px;
+  color: #e6c074;
+  width: 18px;
+  text-align: center;
+}
+.roll .r-body {
+  flex: 1;
+  color: #c2c8d6;
+}
+.roll .r-round {
+  color: #717a8d;
+}
+.roll.nat6 {
+  background: rgba(123, 191, 90, 0.14);
+}
+.roll.nat6 .r-die {
+  color: #9ee06a;
+}
+.roll.nat1 {
+  background: rgba(214, 80, 80, 0.14);
+}
+.roll.nat1 .r-die {
+  color: #ff7b7b;
+}
+
 /* Left stat panel ---------------------------------------------------------- */
 .panel-left {
   position: fixed;
@@ -97,7 +227,9 @@ body {
   position: fixed;
   right: 12px;
   top: 12px;
-  width: 320px;
+  width: 340px;
+  max-height: 144px;
+  overflow: hidden;
   background: rgba(18, 21, 28, 0.86);
   border: 1px solid #2c323f;
   border-radius: 6px;
