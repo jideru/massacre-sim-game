@@ -14,29 +14,40 @@ An isometric, turn-based, D&D-style strategy game. 5ft square tiles. Data-driven
 - Click a tile → character pathfinds and walks there (around walls).
 - **Done when:** you can click around and walk the character through the map.
 
-## Sprint 2 — Character abilities
-- You provide character abilities.
-- Characters can perform the given basic abilities.
-- Ability data lives in JSON.
+## Sprints 2–5 — Playable game: 10 Goblins vs 1 Barbarian  ✅ *(done together)*
+Implemented the full **Massacre Ruleset v0.4** (from the .docx) as a playable
+turn-based battle. Combines what was originally planned as Sprints 2–5.
 
-## Sprint 3 — Ruleset from docx (basic first version)
-- Read the rules from your .docx and implement a first, basic version.
-- Translate rules into the JSON data layer (stats, checks, actions).
+- **Data-driven sheets** — `barbarian.json` / `goblin.json` loaded + validated.
+- **Abilities** — Extra Hit (spend 1 Power for an extra attack) and Cleave
+  (auto: a killing blow spills leftover damage into one adjacent enemy).
+- **Combat (player-faced d6):** hero `1d6 + Attack ≥ Defense` to hit, damage
+  `1d6 + Damage Added`; on defence `1d6 + Defense ≥ monster Attack`; nat 1/6 rules.
+- **Gang-Up** — adjacent goblins buff each other's Attack & damage.
+- **Surrounded** — instant-death check at the start of the enemy turn.
+- **Monster AI** — advance & attack, Morale tests, Fleeing, Regain Wits.
+- **Turn loop** — heroes act, then enemies; Power regen at end of turn.
+- **Win/Lose** — clear all goblins, or fall to the horde.
+- **UI** — stat cards, action bar, combat log, victory/defeat banner.
 
-## Sprint 4 — Add an enemy
-- Place an enemy on the map.
-- Enemy as a unit with stats/abilities from JSON.
+## Sprint 6 — Custom tileset & art *(next)*
+- Replace placeholder diamonds/pawns with a custom tileset + unit art.
+- Visual polish, animations.
 
-## Sprint 5 — AI ruleset
-- Run both enemies and characters from the provided AI ruleset.
-- Turn order, decision-making driven by data.
-
-## Sprint 6 — Custom tileset & art
-- Replace placeholder tiles with a custom tileset.
-- Visual polish.
+## Backlog
+- Reward generation after kills (random loot).
+- Boss-type monster variants (random generation).
+- More monster types from the ruleset.
+- Party of multiple heroes.
+- Movement/attack animation in the real-time loop (currently snaps in tests).
 
 ---
 
 ### Notes
-- Single hero to start; architecture leaves room for a party later.
-- Rules/abilities/AI are all data-driven so design docs map onto JSON.
+- Single hero for now; architecture leaves room for a party later.
+- Rules/abilities/AI are data-driven — design-doc values map onto JSON.
+- The docx (v0.4) is the source of truth; it corrected two earlier JSON values
+  (Barbarian Life 6, Goblin Movement 4) and added Goblin Gang-Up 1.
+- Grid caveat: a square tile has 8 neighbours, so "Surrounded At 9" can't trigger
+  by adjacency alone — Gang-Up already makes 8 goblins lethal. Lower the threshold
+  if you want the surround-death to bite directly.

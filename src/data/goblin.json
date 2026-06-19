@@ -1,0 +1,20 @@
+{
+  "name": "Goblin",
+  "movement": 4,
+  "defenseScore": 2,
+  "attackScore": 6,
+  "damageAdded": 1,
+  "life": 1,
+  "powerScore": 0,
+  "regenerationScore": 0,
+  "gangUp": 1,
+  "saves": {
+    "magic": 1,
+    "poison": 1,
+    "elements": 1
+  },
+  "morale": 5,
+  "status": "normal",
+  "regainWits": 3,
+  "specialAbilities": []
+}

@@ -1,9 +1,9 @@
-// All canvas drawing lives here. Pure-ish: given game state, paint a frame.
+// All canvas drawing. Given the game's view state, paint a frame.
 
 import { TILE_W, TILE_H, gridToScreen } from "../engine/iso";
-import type { GridPoint, ScreenPoint } from "../engine/iso";
+import type { GridPoint } from "../engine/iso";
 import { TileMap, TileType } from "./tilemap";
-import type { Character } from "./character";
+import type { Unit } from "./unit";
 
 const WALL_HEIGHT = 22;
 
@@ -15,15 +15,29 @@ const COLORS = {
   wallLeft: "#3f4655",
   wallRight: "#333a47",
   wallEdge: "#262b35",
-  hover: "rgba(230, 192, 116, 0.35)",
+  reach: "rgba(94, 160, 255, 0.16)",
+  reachEdge: "rgba(94, 160, 255, 0.30)",
+  hover: "rgba(230, 192, 116, 0.30)",
   hoverEdge: "#e6c074",
+  attack: "rgba(214, 80, 80, 0.30)",
+  attackEdge: "#d65050",
   pathDot: "rgba(94, 160, 255, 0.85)",
-  goalRing: "#5ea0ff",
 };
 
 export interface Camera {
   x: number;
   y: number;
+}
+
+export interface RenderView {
+  map: TileMap;
+  units: Unit[];
+  hero: Unit;
+  cam: Camera;
+  reachable: ReadonlySet<number> | null; // tileKeys hero can reach this turn
+  hover: GridPoint | null;
+  previewPath: GridPoint[] | null;
+  attackable: ReadonlySet<number> | null; // tileKeys of enemies the hero can hit
 }
 
 export class Renderer {
@@ -33,23 +47,15 @@ export class Renderer {
     this.ctx = ctx;
   }
 
-  /** Center the map within the given viewport. */
   computeCamera(map: TileMap, viewW: number, viewH: number): Camera {
     const center = gridToScreen((map.width - 1) / 2, (map.height - 1) / 2);
-    return {
-      x: viewW / 2 - center.x,
-      y: viewH / 2 - center.y,
-    };
+    return { x: viewW / 2 - center.x, y: viewH / 2 - center.y };
   }
 
-  render(
-    map: TileMap,
-    hero: Character,
-    cam: Camera,
-    hover: GridPoint | null,
-    path: GridPoint[] | null,
-  ): void {
-    // 1) Ground: floor diamonds.
+  render(v: RenderView): void {
+    const { map, cam } = v;
+
+    // 1) Ground.
     for (let row = 0; row < map.height; row++) {
       for (let col = 0; col < map.width; col++) {
         if (map.get(col, row) === TileType.Floor) {
@@ -59,19 +65,41 @@ export class Renderer {
       }
     }
 
-    // 2) Path preview + hover, on the ground.
-    if (path && path.length > 1) {
-      for (let i = 1; i < path.length; i++) {
-        const p = gridToScreen(path[i].col, path[i].row);
-        this.drawPathDot(p.x + cam.x, p.y + cam.y, i === path.length - 1);
+    // 2) Movement range tint.
+    if (v.reachable) {
+      for (const key of v.reachable) {
+        const c = key % 10000;
+        const r = (key - c) / 10000;
+        const p = gridToScreen(c, r);
+        this.drawTileTint(p.x + cam.x, p.y + cam.y, COLORS.reach, COLORS.reachEdge);
       }
     }
-    if (hover && map.isWalkable(hover.col, hover.row)) {
-      const p = gridToScreen(hover.col, hover.row);
-      this.drawHover(p.x + cam.x, p.y + cam.y);
+
+    // 3) Attackable enemies.
+    if (v.attackable) {
+      for (const key of v.attackable) {
+        const c = key % 10000;
+        const r = (key - c) / 10000;
+        const p = gridToScreen(c, r);
+        this.drawTileTint(p.x + cam.x, p.y + cam.y, COLORS.attack, COLORS.attackEdge);
+      }
     }
 
-    // 3) Tall things (walls + hero) sorted back-to-front by depth.
+    // 4) Path preview.
+    if (v.previewPath && v.previewPath.length > 1) {
+      for (let i = 1; i < v.previewPath.length; i++) {
+        const p = gridToScreen(v.previewPath[i].col, v.previewPath[i].row);
+        this.drawPathDot(p.x + cam.x, p.y + cam.y);
+      }
+    }
+
+    // 5) Hover.
+    if (v.hover && map.isWalkable(v.hover.col, v.hover.row)) {
+      const p = gridToScreen(v.hover.col, v.hover.row);
+      this.drawTileTint(p.x + cam.x, p.y + cam.y, COLORS.hover, COLORS.hoverEdge);
+    }
+
+    // 6) Tall things (walls + units) sorted back-to-front.
     type Drawable = { depth: number; draw: () => void };
     const drawables: Drawable[] = [];
 
@@ -85,12 +113,13 @@ export class Renderer {
         }
       }
     }
-
-    const hs = hero.screen;
-    drawables.push({
-      depth: hero.depth + 0.5,
-      draw: () => this.drawCharacter(hs.x + cam.x, hs.y + cam.y, hero.color),
-    });
+    for (const u of v.units) {
+      if (!u.alive) continue;
+      const s = u.screen;
+      const sx = s.x + cam.x;
+      const sy = s.y + cam.y;
+      drawables.push({ depth: u.depth + 0.5, draw: () => this.drawUnit(sx, sy, u) });
+    }
 
     drawables.sort((a, b) => a.depth - b.depth);
     for (const d of drawables) d.draw();
@@ -118,26 +147,20 @@ export class Renderer {
     ctx.stroke();
   }
 
-  private drawHover(cx: number, cy: number): void {
+  private drawTileTint(cx: number, cy: number, fill: string, edge: string): void {
     const ctx = this.ctx;
     this.diamondPath(cx, cy);
-    ctx.fillStyle = COLORS.hover;
+    ctx.fillStyle = fill;
     ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = COLORS.hoverEdge;
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = edge;
     ctx.stroke();
   }
 
-  private drawPathDot(cx: number, cy: number, isGoal: boolean): void {
+  private drawPathDot(cx: number, cy: number): void {
     const ctx = this.ctx;
-    if (isGoal) {
-      this.diamondPath(cx, cy);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = COLORS.goalRing;
-      ctx.stroke();
-    }
     ctx.beginPath();
-    ctx.arc(cx, cy, isGoal ? 5 : 3, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 3, 0, Math.PI * 2);
     ctx.fillStyle = COLORS.pathDot;
     ctx.fill();
   }
@@ -148,7 +171,6 @@ export class Renderer {
     const hh = TILE_H / 2;
     const h = WALL_HEIGHT;
 
-    // Left face.
     ctx.beginPath();
     ctx.moveTo(cx - hw, cy - h);
     ctx.lineTo(cx, cy - h + hh);
@@ -161,7 +183,6 @@ export class Renderer {
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Right face.
     ctx.beginPath();
     ctx.moveTo(cx, cy - h + hh);
     ctx.lineTo(cx + hw, cy - h);
@@ -172,50 +193,73 @@ export class Renderer {
     ctx.fill();
     ctx.stroke();
 
-    // Top face.
     this.diamondPath(cx, cy - h);
     ctx.fillStyle = COLORS.wallTop;
     ctx.fill();
     ctx.stroke();
   }
 
-  private drawCharacter(cx: number, cy: number, color: string): void {
+  private drawUnit(cx: number, cy: number, u: Unit): void {
     const ctx = this.ctx;
+    const fleeing = u.faction === "enemy" && u.status === "fleeing";
+    const body = fleeing ? "#c9b34a" : u.color;
 
-    // Shadow on the ground.
+    // Shadow.
     ctx.beginPath();
-    ctx.ellipse(cx, cy + 4, 14, 7, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy + 4, 13, 6.5, 0, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(0,0,0,0.35)";
     ctx.fill();
 
-    // Body: a simple pawn (rounded base + head).
     const baseY = cy + 2;
-    const topY = cy - 26;
+    const topY = cy - 24;
 
     ctx.beginPath();
-    ctx.moveTo(cx - 9, baseY);
-    ctx.quadraticCurveTo(cx - 11, topY + 10, cx - 5, topY + 8);
-    ctx.lineTo(cx + 5, topY + 8);
-    ctx.quadraticCurveTo(cx + 11, topY + 10, cx + 9, baseY);
+    ctx.moveTo(cx - 8, baseY);
+    ctx.quadraticCurveTo(cx - 10, topY + 9, cx - 4.5, topY + 7);
+    ctx.lineTo(cx + 4.5, topY + 7);
+    ctx.quadraticCurveTo(cx + 10, topY + 9, cx + 8, baseY);
     ctx.closePath();
-    ctx.fillStyle = color;
+    ctx.fillStyle = body;
     ctx.fill();
     ctx.lineWidth = 2;
-    ctx.strokeStyle = "rgba(0,0,0,0.5)";
+    ctx.strokeStyle = "rgba(0,0,0,0.55)";
     ctx.stroke();
 
-    // Head.
     ctx.beginPath();
-    ctx.arc(cx, topY + 2, 7, 0, Math.PI * 2);
-    ctx.fillStyle = color;
+    ctx.arc(cx, topY + 1, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = body;
     ctx.fill();
     ctx.stroke();
 
-    // Highlight.
-    ctx.beginPath();
-    ctx.arc(cx - 2, topY, 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255,255,255,0.5)";
-    ctx.fill();
+    // Life pips above the head.
+    this.drawLifePips(cx, topY - 12, u);
+
+    // Fleeing marker.
+    if (fleeing) {
+      ctx.fillStyle = "#f4e7a1";
+      ctx.font = "bold 11px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("!", cx, topY - 18);
+    }
+  }
+
+  private drawLifePips(cx: number, cy: number, u: Unit): void {
+    const ctx = this.ctx;
+    const max = Math.max(1, u.sheet.life);
+    const pip = 5;
+    const gap = 2;
+    const totalW = max * pip + (max - 1) * gap;
+    let x = cx - totalW / 2;
+    for (let i = 0; i < max; i++) {
+      ctx.beginPath();
+      ctx.rect(x, cy, pip, pip);
+      ctx.fillStyle = i < u.life ? "#d6534f" : "rgba(0,0,0,0.4)";
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(0,0,0,0.6)";
+      ctx.stroke();
+      x += pip + gap;
+    }
   }
 }
 
@@ -223,18 +267,3 @@ export function clearFrame(ctx: CanvasRenderingContext2D, w: number, h: number):
   ctx.fillStyle = "#0d0f14";
   ctx.fillRect(0, 0, w, h);
 }
-
-export function applyHud(
-  el: HTMLElement,
-  hover: GridPoint | null,
-  hero: Character,
-): void {
-  const hoverText = hover ? `(${hover.col}, ${hover.row})` : "—";
-  el.innerHTML =
-    `<span class="title">MASSACRE</span>  ·  Sprint 1\n` +
-    `Click a floor tile to move.\n` +
-    `Hero: (${hero.col}, ${hero.row})   Tile: ${hoverText}`;
-}
-
-// Re-export so the game module has one import surface.
-export type { ScreenPoint };

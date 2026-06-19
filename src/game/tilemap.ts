@@ -71,3 +71,40 @@ export function makeCaveMap(): TileMap {
 
 /** A guaranteed-walkable starting tile for the hero. */
 export const CAVE_START: { col: number; row: number } = { col: 2, row: 1 };
+
+// A claustrophobic arena for the 10-goblins-vs-1-barbarian scenario: open
+// center so goblins can swarm, with a few pillars for the hero to use.
+const ARENA_LAYOUT = [
+  "#############",
+  "#...........#",
+  "#...........#",
+  "#....#.#....#",
+  "#...........#",
+  "#...........#",
+  "#...........#",
+  "#....#.#....#",
+  "#...........#",
+  "#...........#",
+  "#############",
+];
+
+export function makeArenaMap(): TileMap {
+  return mapFromLayout(ARENA_LAYOUT);
+}
+
+/** Hero spawns dead center of the arena. */
+export const ARENA_HERO_START: { col: number; row: number } = { col: 6, row: 5 };
+
+/** Ten goblin spawn tiles spread around the arena edges. */
+export const ARENA_GOBLIN_SPAWNS: ReadonlyArray<{ col: number; row: number }> = [
+  { col: 2, row: 2 },
+  { col: 4, row: 2 },
+  { col: 8, row: 2 },
+  { col: 10, row: 2 },
+  { col: 1, row: 5 },
+  { col: 11, row: 5 },
+  { col: 2, row: 8 },
+  { col: 10, row: 8 },
+  { col: 4, row: 9 },
+  { col: 8, row: 9 },
+];

@@ -1,0 +1,30 @@
+{
+  "class": "Barbarian",
+  "level": 1,
+  "movement": 4,
+  "defenseScore": 2,
+  "attackScore": 7,
+  "damageAdded": 3,
+  "life": 6,
+  "powerScore": 1,
+  "regenerationScore": 1,
+  "surroundedAt": 9,
+  "saves": {
+    "magic": 1,
+    "poison": 3,
+    "elements": 2
+  },
+  "specialAbilities": [
+    {
+      "name": "Extra Hit",
+      "powerCost": 1,
+      "description": "The barbarian can make an additional attack."
+    },
+    {
+      "name": "Cleave",
+      "powerCost": 1,
+      "timing": "Must be chosen before the attack.",
+      "description": "Damage is transferred to the next monster."
+    }
+  ]
+}
