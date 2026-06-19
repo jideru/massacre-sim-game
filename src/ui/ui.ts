@@ -6,9 +6,10 @@ import type { Unit } from "../game/unit";
 import type { CharacterSheet } from "../game/sheet";
 import type { RollEntry } from "../game/rolllog";
 import type { SimSummary } from "../game/game";
+import { DesignerPanel } from "./designer-ui";
 
 export type Phase = "hero" | "enemy" | "won" | "lost";
-export type Mode = "manual" | "sim";
+export type Mode = "manual" | "sim" | "designer";
 
 export interface UIState {
   mode: Mode;
@@ -60,6 +61,8 @@ export class UI {
 
   private gameModeBtn!: HTMLButtonElement;
   private simModeBtn!: HTMLButtonElement;
+  private designerBtn!: HTMLButtonElement;
+  private designerPanel!: DesignerPanel;
   private diceBtn!: HTMLButtonElement;
   private rollLogBtn!: HTMLButtonElement;
   private pauseBtn!: HTMLButtonElement;
@@ -87,6 +90,7 @@ export class UI {
     this.simPanel = el("div", "panel panel-sim");
 
     this.root.append(this.topbar, this.left, this.logEl, this.rollLogEl, this.simPanel, this.bar, this.banner);
+    this.designerPanel = new DesignerPanel(this.root);
     this.buildTopbar();
     this.buildBar();
     this.banner.addEventListener("click", () => cb.onNewGame());
@@ -98,13 +102,14 @@ export class UI {
 
     this.gameModeBtn = button("Game", () => this.cb.onSetMode("manual"));
     this.simModeBtn = button("Simulation", () => this.cb.onSetMode("sim"));
+    this.designerBtn = button("Designer", () => this.cb.onSetMode("designer"));
     this.diceBtn = button("Manual Dice", () => this.cb.onToggleManualDice());
     this.pauseBtn = button("Pause", () => this.cb.onToggleSimPause());
     this.rollLogBtn = button("Roll Log", () => this.cb.onToggleRollLog());
     const newGame = button("New Game", () => this.cb.onNewGame());
 
     const modeGroup = el("div", "group");
-    modeGroup.append(this.gameModeBtn, this.simModeBtn);
+    modeGroup.append(this.gameModeBtn, this.simModeBtn, this.designerBtn);
 
     // Sim batch controls (shown only in Simulation mode).
     this.simControls = el("div", "sim-controls");
@@ -135,9 +140,24 @@ export class UI {
   }
 
   update(s: UIState): void {
-    // Top bar toggles.
+    // Designer mode: show only the designer panel + top bar.
+    const designerMode = s.mode === "designer";
+    this.designerBtn.classList.toggle("active", designerMode);
+    this.designerPanel.setVisible(designerMode);
     this.gameModeBtn.classList.toggle("active", s.mode === "manual");
     this.simModeBtn.classList.toggle("active", s.mode === "sim");
+    for (const e of [this.left, this.logEl, this.bar]) e.style.display = designerMode ? "none" : "";
+    if (designerMode) {
+      this.rollLogEl.style.display = "none";
+      this.simPanel.style.display = "none";
+      this.banner.className = "banner hidden";
+      this.diceBtn.style.display = "none";
+      this.simControls.style.display = "none";
+      this.pauseBtn.style.display = "none";
+      return;
+    }
+
+    // Top bar toggles.
     this.diceBtn.classList.toggle("active", s.manualDice);
     this.diceBtn.style.display = s.mode === "manual" ? "" : "none";
     this.simControls.style.display = s.mode === "sim" ? "" : "none";

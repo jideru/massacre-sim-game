@@ -12,10 +12,35 @@
 
 import type { Unit } from "./unit";
 
+// ---------------------------------------------------------------------------
+// Pure rule resolvers (the docx rules as plain numbers). These are the single
+// source of truth for combat math — used both by the live game (via the Unit
+// wrappers below) and by the headless design simulator (src/sim/designer.ts).
+// ---------------------------------------------------------------------------
+
 /** Gang-up bonus for `count` adjacent same-type monsters at rating `rating`. */
 export function gangUpBonus(count: number, rating: number | undefined): number {
   if (!rating || rating <= 0) return 0;
   return Math.floor(count / rating);
+}
+
+/** An attack hits when 1d6 + Attack >= Defense (nat 1 misses, nat 6 hits). */
+export function resolveHit(attackScore: number, defense: number, die: number): { hit: boolean; total: number } {
+  const total = die + attackScore;
+  const hit = die === 6 || (die !== 1 && total >= defense);
+  return { hit, total };
+}
+
+/** Damage is 1d6 + Damage Added. */
+export function resolveDamage(damageAdded: number, die: number): number {
+  return die + damageAdded;
+}
+
+/** A defence is safe when 1d6 + Defense >= the attacker's Attack (nat 1 fails, nat 6 succeeds). */
+export function resolveDefend(defense: number, attackNeeded: number, die: number): { safe: boolean; total: number } {
+  const total = die + defense;
+  const safe = die === 6 || (die !== 1 && total >= attackNeeded);
+  return { safe, total };
 }
 
 export interface HitResult {
@@ -29,12 +54,9 @@ export interface HitResult {
 
 /** Resolve whether a hero attack lands, given the attack die. */
 export function heroHit(attacker: Unit, target: Unit, die: number): HitResult {
-  const nat1 = die === 1;
-  const nat6 = die === 6;
-  const total = die + attacker.sheet.attackScore;
   const needed = target.sheet.defenseScore;
-  const hit = nat6 || (!nat1 && total >= needed);
-  return { die, nat1, nat6, total, needed, hit };
+  const { hit, total } = resolveHit(attacker.sheet.attackScore, needed, die);
+  return { die, nat1: die === 1, nat6: die === 6, total, needed, hit };
 }
 
 export interface DamageResult {
@@ -48,7 +70,7 @@ export interface DamageResult {
 
 /** Apply hero damage to a target, given the damage die. Mutates target.life. */
 export function heroDamage(attacker: Unit, target: Unit, die: number): DamageResult {
-  const damage = die + attacker.sheet.damageAdded;
+  const damage = resolveDamage(attacker.sheet.damageAdded, die);
   const lifeBefore = target.life;
   target.life = Math.max(0, lifeBefore - damage);
   const killed = target.life <= 0;
@@ -72,11 +94,10 @@ export interface DefendResult {
 
 /** Resolve a hero's defence against a monster, given the defence die. Mutates hero.life. */
 export function heroDefend(monster: Unit, hero: Unit, die: number, gangUp: number): DefendResult {
+  const needed = monster.sheet.attackScore + gangUp;
+  const { safe, total } = resolveDefend(hero.sheet.defenseScore, needed, die);
   const nat1 = die === 1;
   const nat6 = die === 6;
-  const total = die + hero.sheet.defenseScore;
-  const needed = monster.sheet.attackScore + gangUp;
-  const safe = nat6 || (!nat1 && total >= needed);
 
   const lifeBefore = hero.life;
   let damage = 0;

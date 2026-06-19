@@ -38,6 +38,17 @@ turn-based battle. Combines what was originally planned as Sprints 2–5.
 - **Roll Log window** — records every d6 (attack/damage/defence/morale/regain).
 - **Manual dice** — click the die to make your own rolls in game mode.
 
+## Tooling — Monster Design Simulator (Designer mode)  ✅
+A headless balancing tool (`src/sim/designer.ts`) ported from the Python
+reference, sharing the same docx combat resolvers so rules never diverge.
+- 1 hero vs N monsters on a 12×12 map (open / walled), kiting hero AI,
+  line-of-sight, LOS-gated morale, fleeing escapes, surround death.
+- **Evaluate** — reports monster-win % per room over many trials.
+- **Auto-Design** — solve one stat (or count) for a target monster-win %.
+- New monster abilities for exploration: multi-attack, ranged, regen-life,
+  frenzy (additive — they don't change existing rules).
+- **Designer mode** UI: presets, stat/ability form, results bars.
+
 ## Sprint 6 — Custom tileset & art *(deferred — on hold for now)*
 - Replace placeholder diamonds/pawns with a custom tileset + unit art.
 - Visual polish, animations.

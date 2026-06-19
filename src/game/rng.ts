@@ -23,3 +23,8 @@ export function setSeed(seed?: number): void {
 export function d6(): number {
   return 1 + Math.floor(_next() * 6);
 }
+
+/** A float in [0, 1) from the same seedable stream (for placement/sampling). */
+export function random(): number {
+  return _next();
+}
